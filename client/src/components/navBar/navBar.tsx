@@ -9,7 +9,8 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarFooter,
-  SidebarHeader
+  SidebarHeader,
+  useSidebar
 } from "@/components/ui/sidebar"
 import Link from "next/link";
 import { Switch } from "../ui/switch";
@@ -72,6 +73,7 @@ const items: MenuItem[] = [
 export function NavSidebar() {
   const { theme, setTheme } = useTheme();
   const { user, loading, signOut } = useAuth();
+  const { setOpenMobile } = useSidebar();
   const [mounted, setMounted] = useState(false);
 
   // Ensure component is mounted before rendering theme-dependent content
@@ -150,7 +152,7 @@ export function NavSidebar() {
               {items.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild size="lg" className="text-lg">
-                    <Link href={item.url}>
+                    <Link href={item.url} onClick={() => setOpenMobile(false)}>
                       <span>{item.title}</span>
                     </Link>
                   </SidebarMenuButton>
@@ -197,7 +199,7 @@ export function NavSidebar() {
           ) : user ? (
             <div className="space-y-2">
               {/* User Info */}
-              <Link href="/profile" className="flex items-center gap-2 text-sm transition-colors py-2 rounded-md hover:bg-accent">
+              <Link href="/profile" onClick={() => setOpenMobile(false)} className="flex items-center gap-2 text-sm transition-colors py-2 rounded-md hover:bg-accent">
                 <User className="h-4 w-4" />
                 <span className="truncate">{user.email}</span>
               </Link>

@@ -3,7 +3,7 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { NavSidebar } from "@/components/navBar/navBar";
-import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
+import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar";
 import { ThemeProvider } from "next-themes";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -63,7 +63,10 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
             <div className="flex-shrink-0">
               {shouldShowBreadcrumb(pathname) ? (
                 <div className="mb-2 flex justify-between">
-                  <UniversalBreadcrumb />
+                  <div className="flex items-center gap-2">
+                    <SidebarTrigger className="md:hidden" />
+                    <UniversalBreadcrumb />
+                  </div>
                   {!['/memo', '/', '/mobile'].includes(pathname) && (
                     <div className="flex items-center gap-2 relative z-10">
                       <TodoModalButton />
@@ -80,6 +83,7 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
                 </div>
               ) : (
                 <div className="mb-2 flex justify-end">
+                  <SidebarTrigger className="md:hidden mr-auto relative z-10" />
               {!['/memo', '/', '/mobile'].includes(pathname) && (
                     <div className="flex items-center gap-2 relative z-10">
                       <TodoModalButton />
