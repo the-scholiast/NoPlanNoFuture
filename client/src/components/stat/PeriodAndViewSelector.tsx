@@ -7,37 +7,49 @@ interface Props {
   setPeriod: (p: Period) => void
   viewMode: ViewMode
   setViewMode: (v: ViewMode) => void
-  label: string
+  isCustom: boolean
   customStart: string
   setCustomStart: (v: string) => void
   customEnd: string
   setCustomEnd: (v: string) => void
 }
 
-export function PeriodAndViewSelector({ period, setPeriod, viewMode, setViewMode, label, customStart, setCustomStart, customEnd, setCustomEnd }: Props) {
+const PERIODS: [Period, string][] = [['week', 'This Week'], ['month', 'This Month'], ['year', 'This Year'], ['all', 'All']]
+const VIEWS: [ViewMode, string][] = [['day', 'Each Day'], ['week', 'Each Week'], ['month', 'Each Month']]
+
+function Segmented<T extends string>({ label, options, value, onChange }: { label: string; options: [T, string][]; value: T | null; onChange: (v: T) => void }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="font-medium">Period:</span>
-      <button className={`px-2 py-1 rounded border ${period==='all'?'bg-accent':''}`} onClick={() => setPeriod('all')}>All</button>
-      <button className={`px-2 py-1 rounded border ${period==='year'?'bg-accent':''}`} onClick={() => setPeriod('year')}>This Year</button>
-      <button className={`px-2 py-1 rounded border ${period==='month'?'bg-accent':''}`} onClick={() => setPeriod('month')}>This Month</button>
-      <button className={`px-2 py-1 rounded border ${period==='week'?'bg-accent':''}`} onClick={() => setPeriod('week')}>This Week</button>
-      <span className="ml-2 text-muted-foreground">{label}</span>
+    <div role="group" aria-label={label} className="flex rounded-md border p-0.5">
+      {options.map(([key, text]) => (
+        <button
+          key={key}
+          type="button"
+          aria-pressed={value === key}
+          onClick={() => onChange(key)}
+          className={`rounded px-2.5 py-1 whitespace-nowrap ${value === key ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  )
+}
 
-      <div className="flex items-center gap-2">
-        <span className="font-medium">View:</span>
-        <button className={`px-2 py-1 rounded border ${viewMode==='day'?'bg-accent':''}`} onClick={() => setViewMode('day')}>Each Day</button>
-        <button className={`px-2 py-1 rounded border ${viewMode==='week'?'bg-accent':''}`} onClick={() => setViewMode('week')}>Each Week</button>
-        <button className={`px-2 py-1 rounded border ${viewMode==='month'?'bg-accent':''}`} onClick={() => setViewMode('month')}>Each Month</button>
+export function PeriodAndViewSelector({ period, setPeriod, viewMode, setViewMode, isCustom, customStart, setCustomStart, customEnd, setCustomEnd }: Props) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+      <Segmented label="Period" options={PERIODS} value={isCustom ? null : period} onChange={setPeriod} />
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground">Custom</span>
+        <input type="date" aria-label="Custom start date" className="px-2 py-1 border rounded-md bg-background dark:[color-scheme:dark]" value={customStart} max={customEnd || undefined} onChange={e => setCustomStart(e.target.value)} />
+        <span className="text-muted-foreground">to</span>
+        <input type="date" aria-label="Custom end date" className="px-2 py-1 border rounded-md bg-background dark:[color-scheme:dark]" value={customEnd} min={customStart || undefined} onChange={e => setCustomEnd(e.target.value)} />
+        {(customStart || customEnd) && (
+          <button type="button" className="px-2 py-1 border rounded-md hover:bg-accent" onClick={() => setPeriod(period)}>Reset</button>
+        )}
       </div>
-
-      <div className="flex items-center gap-2 ml-auto">
-        <span className="font-medium">Custom:</span>
-        <input type="date" className="px-2 py-1 border rounded" value={customStart} onChange={e => setCustomStart(e.target.value)} />
-        <span>to</span>
-        <input type="date" className="px-2 py-1 border rounded" value={customEnd} onChange={e => setCustomEnd(e.target.value)} />
-        <button className="px-2 py-1 border rounded">Apply</button>
-        <button className="px-2 py-1 border rounded" onClick={() => { setCustomStart(''); setCustomEnd(''); }}>Reset</button>
+      <div className="lg:ml-auto">
+        <Segmented label="Bar size" options={VIEWS} value={viewMode} onChange={setViewMode} />
       </div>
     </div>
   )

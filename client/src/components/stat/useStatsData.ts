@@ -4,7 +4,7 @@ import { useMemo, useState, useCallback } from 'react'
 import { useTheme } from 'next-themes'
 import { useQuery } from '@tanstack/react-query'
 import { timetableApi, type TimetableTask } from '@/lib/api/timetableApi'
-import { formatDateString } from '@/lib/utils/dateUtils'
+import { formatDateString, parseToLocalDate } from '@/lib/utils/dateUtils'
 import { getTaskSpanMinutes } from '@/components/todo/shared/utils/taskSortingUtils'
 import { getCourseCode, getPreferredNames, taskNameKey } from '@/components/todo/shared/utils/taskNameUtils'
 
@@ -12,7 +12,22 @@ export type Period = 'all' | 'year' | 'month' | 'week'
 export type ViewMode = 'day' | 'week' | 'month'
 
 export interface BarPoint { date: string; hours: number }
-export interface PieSlice { name: string; value: number; fill: string }
+export interface Session { id: string; date: string; title: string; start: string; end: string; hours: number; description?: string }
+export interface ActivityPart { name: string; hours: number; count: number }
+export interface Activity {
+  name: string
+  hours: number
+  color?: string // Only the top activities get one
+  slot?: number // Position of that color in the palette
+  parts: ActivityPart[] // Names merged into this activity, e.g. lab / study of a course
+  sessions: Session[] // Newest first
+}
+
+const NO_TASKS: TimetableTask[] = []
+
+// Validated for adjacent color-blind contrast in this order, so slices must stay in slot order
+const SERIES_LIGHT = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac']
+const SERIES_DARK = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b']
 
 const parseHours = (start?: string, end?: string): number => {
   if (!start || !end) return 0
@@ -48,16 +63,87 @@ function calculateNonOverlappingHours(tasks: TimetableTask[]): number {
   return total
 }
 
+// Tasks of the same course are merged (lab, study, exam...); other names only merge when they are the same name
+function summarizeActivities(tasks: TimetableTask[]): Activity[] {
+  const titleOf = (t: TimetableTask) => t.title?.trim() || 'Untitled'
+  const names = getPreferredNames(tasks.map(titleOf))
+  const byName = new Map<string, Activity>()
+
+  for (const t of tasks) {
+    const hours = parseHours(t.start_time, t.end_time)
+    if (hours <= 0) continue
+    const title = names.get(taskNameKey(titleOf(t))) ?? titleOf(t)
+    const name = getCourseCode(title) ?? title
+
+    let activity = byName.get(name)
+    if (!activity) byName.set(name, activity = { name, hours: 0, parts: [], sessions: [] })
+    activity.hours += hours
+    activity.sessions.push({
+      id: t.id, date: t.instance_date || t.start_date!, title, start: t.start_time!, end: t.end_time!, hours, description: t.description,
+    })
+    const part = activity.parts.find(p => p.name === title)
+    if (part) { part.hours += hours; part.count++ }
+    else activity.parts.push({ name: title, hours, count: 1 })
+  }
+
+  const activities = [...byName.values()].sort((a, b) => b.hours - a.hours)
+  for (const a of activities) {
+    a.parts.sort((x, y) => y.hours - x.hours)
+    a.sessions.sort((x, y) => (y.date + y.start).localeCompare(x.date + x.start))
+  }
+  return activities
+}
+
+// The all-time top activities always keep their own color; the rest of this range's top ones fill the free slots
+function assignColors(activities: Activity[], allTime: Activity[], palette: string[]): Activity[] {
+  const top = activities.slice(0, palette.length)
+  const slots: (string | undefined)[] = palette.map(() => undefined)
+  if (top.length === palette.length) {
+    allTime.slice(0, palette.length).forEach((a, i) => { if (top.some(t => t.name === a.name)) slots[i] = a.name })
+  }
+  for (const a of top) if (!slots.includes(a.name)) slots[slots.indexOf(undefined)] = a.name
+  return activities.map(a => {
+    const slot = slots.indexOf(a.name)
+    return slot >= 0 ? { ...a, color: palette[slot], slot } : a
+  })
+}
+
+// Same stretch one period earlier, e.g. Mon-Wed this week is compared with Mon-Wed last week
+function getPreviousRange(start: string, end: string, period: Period, isCustom: boolean): { start: string; end: string; label: string } | null {
+  const s = parseToLocalDate(start)
+  const e = parseToLocalDate(end)
+  const addDays = (d: Date, n: number) => formatDateString(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n))
+  if (isCustom) {
+    const days = Math.round((e.getTime() - s.getTime()) / 86400000) + 1
+    return { start: addDays(s, -days), end: addDays(s, -1), label: days === 1 ? 'the day before' : `the ${days} days before` }
+  }
+  if (period === 'week') return { start: addDays(s, -7), end: addDays(e, -7), label: 'same days last week' }
+  if (period === 'month') {
+    const lastDay = new Date(e.getFullYear(), e.getMonth(), 0).getDate()
+    return {
+      start: formatDateString(new Date(s.getFullYear(), s.getMonth() - 1, 1)),
+      end: formatDateString(new Date(e.getFullYear(), e.getMonth() - 1, Math.min(e.getDate(), lastDay))),
+      label: 'same days last month',
+    }
+  }
+  if (period === 'year') {
+    return { start: `${s.getFullYear() - 1}-01-01`, end: formatDateString(new Date(e.getFullYear() - 1, e.getMonth(), e.getDate())), label: 'same time last year' }
+  }
+  return null
+}
+
 export function useStatsData() {
-  const { theme } = useTheme()
-  const [period, setPeriodState] = useState<Period>('week')
-  const [viewMode, setViewMode] = useState<ViewMode>('day')
+  const { resolvedTheme } = useTheme()
+  const [period, setPeriodState] = useState<Period>('year')
+  const [viewMode, setViewMode] = useState<ViewMode>('week')
   const [customStart, setCustomStart] = useState<string>("")
   const [customEnd, setCustomEnd] = useState<string>("")
 
   // Wrapper to reset custom dates when period buttons are clicked
   const setPeriod = (p: Period) => {
     setPeriodState(p)
+    // Start with a bar size that fits the range
+    setViewMode(p === 'all' ? 'month' : p === 'year' ? 'week' : 'day')
     // Reset custom dates when selecting predefined periods
     if (p === 'year' || p === 'month' || p === 'week' || p === 'all') {
       setCustomStart('')
@@ -77,8 +163,8 @@ export function useStatsData() {
   }, [today])
   const allStartStr = '2000-01-01'
 
-  // Fetch all tasks to find the earliest task date
-  const { data: allTasks = [] } = useQuery({
+  // Fetch all tasks once; every range below is a slice of it
+  const { data: allTasks = NO_TASKS, isLoading, isError } = useQuery({
     queryKey: ['stats','timetable','range','all', '2000-01-01', endStrToday],
     queryFn: () => timetableApi.getScheduledTasks('2000-01-01', endStrToday),
     staleTime: 1000 * 60 * 5,
@@ -106,8 +192,9 @@ export function useStatsData() {
     return earliestDate || allStartStr
   }, [allTasks, allStartStr])
 
+  const isCustom = !!(customStart && customEnd)
   const { startStr, endStrEffective, label } = useMemo(() => {
-    if (customStart && customEnd) {
+    if (isCustom) {
       const effEnd = customEnd > endStrToday ? endStrToday : customEnd
       return { startStr: customStart, endStrEffective: effEnd, label: 'Custom Range' }
     }
@@ -122,18 +209,16 @@ export function useStatsData() {
       default:
         return { startStr: firstTaskDateStr, endStrEffective: endStrToday, label: 'All' }
     }
-  }, [period, yearStartStr, monthStartStr, weekStartStr, customStart, customEnd, endStrToday, firstTaskDateStr])
+  }, [period, yearStartStr, monthStartStr, weekStartStr, isCustom, customStart, customEnd, endStrToday, firstTaskDateStr])
 
-  const { data: rangeTasks = [] } = useQuery({
-    queryKey: ['stats','timetable','range', startStr, endStrEffective],
-    queryFn: () => timetableApi.getScheduledTasks(startStr, endStrEffective),
-    staleTime: 1000 * 60 * 5,
-  })
+  // Tasks of the selected range, without secondary tasks that shouldn't be counted in stats
+  const rangeTasks = useMemo(() => allTasks.filter(t => {
+    if (t.is_secondary && !t.count_in_stats) return false
+    const d = t.instance_date || t.start_date
+    return !!d && d >= startStr && d <= endStrEffective
+  }), [allTasks, startStr, endStrEffective])
 
-  const LIGHT_COLORS = ['#a5c4dd','#a7d3b2','#e2c897','#e7b8a2','#d6a7a7','#c0add9','#bfa8b6','#a7c9c2','#d3b8a7','#a7b2d3','#b0b8c2','#c2d3a7']
-  const DARK_COLORS = ['#2f4a6d','#2f5d47','#6e5125','#6e3c25','#652b2b','#46356e','#5e3447','#333b47','#275550','#5c4326','#3e2f5c','#2f3a5c']
-  const isDark = theme === 'dark'
-  const palette = isDark ? DARK_COLORS : LIGHT_COLORS
+  const isDark = resolvedTheme === 'dark'
 
   function getWeekKey(dateStr: string): string {
     const [y, m, d] = dateStr.split('-').map(Number)
@@ -156,10 +241,7 @@ export function useStatsData() {
   const barData: BarPoint[] = useMemo(() => {
     const byDate = new Map<string, TimetableTask[]>()
     for (const t of rangeTasks) {
-      if (t.is_secondary && !t.count_in_stats) continue
-      const dateKey = t.instance_date || t.start_date
-      if (!dateKey) continue
-      if (dateKey > endStrEffective) continue
+      const dateKey = (t.instance_date || t.start_date)!
       if (!byDate.has(dateKey)) byDate.set(dateKey, [])
       byDate.get(dateKey)!.push(t)
     }
@@ -179,38 +261,19 @@ export function useStatsData() {
       map.set(bucket, (map.get(bucket) || 0) + calculateNonOverlappingHours(dayTasks))
     }
 
-    const entries = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-    let limited = entries
-    if (period === 'week') limited = entries.slice(-7)
-    if (period === 'month') limited = entries.slice(-31)
-    if (period === 'all') limited = entries.slice(-60)
-    return limited.map(([date, hours]) => ({ date, hours }))
-  }, [rangeTasks, period, startStr, endStrEffective, viewMode])
-
-  const pieData: PieSlice[] = useMemo(() => {
-    const counted = rangeTasks.filter(t => {
-      // Filter out secondary tasks that shouldn't be counted in stats
-      if (t.is_secondary && !t.count_in_stats) return false
-      const d = t.instance_date || t.start_date
-      return !!d && d <= endStrEffective
-    })
-    const titleOf = (t: TimetableTask) => t.title?.trim() || 'Untitled'
-    const names = getPreferredNames(counted.map(titleOf))
-
-    // Tasks of the same course are merged (lab, study, exam...); other names only merge when they are the same name
-    const hoursByName = new Map<string, number>()
-    for (const t of counted) {
-      const title = titleOf(t)
-      const name = getCourseCode(title) ?? names.get(taskNameKey(title)) ?? title
-      hoursByName.set(name, (hoursByName.get(name) || 0) + parseHours(t.start_time, t.end_time))
-    }
-
-    // Always use palette based on current theme, ignore task custom colors
-    return [...hoursByName.entries()]
-      .filter(([, value]) => value > 0)
+    return [...map.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([name, value], index) => ({ name, value, fill: palette[index % palette.length] }))
-  }, [rangeTasks, palette, endStrEffective])
+      .map(([date, hours]) => ({ date, hours }))
+  }, [rangeTasks, startStr, endStrEffective, viewMode])
+
+  const allTimeActivities = useMemo(
+    () => summarizeActivities(allTasks.filter(t => !t.is_secondary || t.count_in_stats)),
+    [allTasks]
+  )
+  const activities = useMemo(
+    () => assignColors(summarizeActivities(rangeTasks), allTimeActivities, isDark ? SERIES_DARK : SERIES_LIGHT),
+    [rangeTasks, allTimeActivities, isDark]
+  )
 
   const aggregateDaily = useCallback((tasks: TimetableTask[]) => {
     const byDate = new Map<string, TimetableTask[]>()
@@ -241,14 +304,26 @@ export function useStatsData() {
   }, [allAgg])
   const allAvgPerDay = allDaysCount ? allAgg.totalHours / allDaysCount : 0
 
-  const selectedAgg = useMemo(() => {
-    const filtered = rangeTasks.filter((t: TimetableTask) => {
-      const d = t.instance_date || t.start_date
-      if (!d) return false
-      return d >= startStr && d <= endStrEffective
-    })
-    return aggregateDaily(filtered)
-  }, [rangeTasks, startStr, endStrEffective, aggregateDaily])
+  const selectedAgg = useMemo(() => aggregateDaily(rangeTasks), [rangeTasks, aggregateDaily])
+
+  // Hours of the previous period, or null when there is nothing fair to compare with
+  const previous = useMemo(() => {
+    const range = getPreviousRange(startStr, endStrEffective, period, isCustom)
+    if (!range || range.start < firstTaskDateStr) return null
+    const hours = allAgg.totals.reduce((sum, [d, h]) => (d >= range.start && d <= range.end ? sum + h : sum), 0)
+    return { hours, label: range.label }
+  }, [startStr, endStrEffective, period, isCustom, firstTaskDateStr, allAgg])
+
+  // Open the day, week or month behind a bar
+  const openBar = (bucket: string) => {
+    const [y, m, d] = bucket.split('-').map(Number)
+    const end = viewMode === 'day' ? bucket
+      : formatDateString(viewMode === 'week' ? new Date(y, m - 1, d + 6) : new Date(y, m, 0))
+    setCustomStart(viewMode === 'month' ? `${bucket}-01` : bucket)
+    setCustomEnd(end)
+    setViewMode('day')
+  }
+
   const selectedDaysCount = useMemo(() => {
     if (!startStr || !endStrEffective) return 0
     const d1 = new Date(startStr)
@@ -281,20 +356,22 @@ export function useStatsData() {
     customStart, setCustomStart,
     customEnd, setCustomEnd,
     label,
+    isCustom,
     isDark,
+    isLoading,
+    isError,
     barData,
-    pieData,
+    openBar,
+    activities,
+    previous,
     allAgg,
+    allDaysCount,
     allAvgPerDay,
     selectedAgg,
     selectedAvgPerDay,
     rangeTasks, // Export tasks for hourly heatmap
     startStr, // Export start date for filtering
     endStrEffective, // Export end date for filtering
-    firstTaskDateStr, // Export first task date
     scheduledTaskCount, // Export count of scheduled tasks
   }
 }
-
-
-
