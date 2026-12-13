@@ -1,7 +1,6 @@
 'use client'
 
 import { Card } from "../../ui/card"
-import { Table, TableHeader, TableHead, TableRow, TableBody, TableCell } from "../../ui/table"
 import { Button } from "../../ui/button"
 import { Settings } from "lucide-react"
 import EditTaskModal from '@/components/todo/EditTaskModal'
@@ -16,17 +15,17 @@ import {
 import { useWorkHourTotals } from './hooks/useWorkHourTotals'
 import {
   generateTimeSlots,
-  getTasksForTimeSlot,
-  getTaskDurationSlots,
-  isFirstSlotForTask,
   getDayHeader,
-  shouldHighlightRow,
   filterHiddenTimeSlots,
-  detectTimeConflicts,
-  getTaskLayoutForOverlappingGroup
+  getTaskDurationSlots,
+  getTaskLayoutForOverlappingGroup,
+  convertTimeSlotTo24Hour,
+  SLOT_MINUTES
 } from './utils'
-import { convertTimeSlotTo24Hour } from './utils/timeUtils'
+import { formatDuration, getTaskSpanMinutes, getTimeInMinutes } from '@/components/todo/shared/utils/taskSortingUtils'
+import { formatTime } from '@/components/todo/shared/utils/dateUtils'
 import { formatDateString } from '@/lib/utils/dateUtils'
+import { TaskData } from '@/types/todoTypes'
 import { useState, useEffect } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../../ui/dialog"
 import { Label } from "../../ui/label"
@@ -45,6 +44,14 @@ interface TimeTableProps {
   selectedDate?: Date
 }
 
+const GRID_COLUMNS = { gridTemplateColumns: '3.5rem repeat(7, minmax(0, 1fr))' }
+
+// A task snapped to whole 15-minute boxes; the tooltip has the exact times
+const getBox = (task: TaskData): [number, number] => {
+  const start = Math.floor(getTimeInMinutes(task.start_time) / SLOT_MINUTES) * SLOT_MINUTES
+  return [start, start + getTaskDurationSlots(task) * SLOT_MINUTES]
+}
+
 export default function TimeTable({ selectedDate }: TimeTableProps) {
   // Data management
   const {
@@ -58,8 +65,6 @@ export default function TimeTable({ selectedDate }: TimeTableProps) {
 
   // State management
   const {
-    hoveredTaskId,
-    setHoveredTaskId,
     editModalOpen,
     setEditModalOpen,
     addModalOpen,
@@ -138,12 +143,39 @@ export default function TimeTable({ selectedDate }: TimeTableProps) {
     saveHiddenTimeRanges(updated)
   }
 
+  // Keep the current time line moving
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+
   // Define dayNames
   const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
   // Generate all time slots and filter hidden ones
   const allTimeSlots = generateTimeSlots();
   const timeSlots = filterHiddenTimeSlots(allTimeSlots, hiddenTimeRanges);
+  const slotStarts = timeSlots.map(slot => getTimeInMinutes(convertTimeSlotTo24Hour(slot)));
+
+  // Where a time sits in a day column, in % from the top. Hidden times take no space.
+  const getTop = (minutes: number) =>
+    slotStarts.reduce((rows, start) => rows + Math.min(Math.max((minutes - start) / SLOT_MINUTES, 0), 1), 0) / slotStarts.length * 100;
+  // Both edges round to whole pixels the same way, so tasks that follow each other never show a 1px gap
+  const getPosition = (start: number, end: number) => ({
+    top: `round(${getTop(start)}%, 1px)`,
+    bottom: `calc(100% - round(${getTop(end)}%, 1px))`,
+  });
+
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const nowSlot = slotStarts.find(start => nowMinutes >= start && nowMinutes < start + SLOT_MINUTES);
+  // Drawn as a shadow, because a border would make these rows taller and push the lines off the tasks
+  const gridLine = (index: number) => {
+    if (index === 0) return '';
+    return slotStarts[index] % 60 === 0
+      ? 'shadow-[inset_0_1px_0_color-mix(in_oklab,var(--foreground)_17%,var(--background))]'
+      : 'shadow-[inset_0_1px_0_var(--border)]';
+  };
 
   return (
     <div className="w-full flex flex-col" style={{ height: 'calc(100vh - 130px)' }}>
@@ -217,151 +249,102 @@ export default function TimeTable({ selectedDate }: TimeTableProps) {
           </DialogContent>
         </Dialog>
       </div>
-      <Card className="flex-1 overflow-auto relative min-h-0 flex flex-col py-0 gap-0 justify-center">
-        <Table ref={tableRef} className="w-full overflow-visible">
-          <TableHeader className="sticky top-0 bg-background z-30">
-            <TableRow className="relative z-30 border-b">
-              <TableHead className="w-24 border-r border-b bg-background relative z-30">Time</TableHead>
-              {dayNames.map((dayName, index) => {
-                const headerData = getDayHeader(dayName, index, weekDates, isMounted);
-                const isToday = isMounted && weekDates && weekDates[index].toDateString() === new Date().toDateString();
-                const dayWorkHours = perDayThisWeek[index] || 0;
-
-                return (
-                  <TableHead
-                    key={dayName}
-                    className={`text-center w-32 border-r border-b bg-background relative z-30 ${isToday ? 'text-blue-600 dark:text-blue-400 font-semibold' : ''}`}
-                  >
-                    <div className="flex flex-col items-center">
-                      <div>{headerData.dayName}</div>
-                      <div className={`text-xs font-normal ${headerData.isToday ? 'text-blue-600 font-medium' : 'text-muted-foreground'}`}>
-                        {headerData.dateDisplay} <span className="font-medium text-gray-400">[{dayWorkHours.toFixed(1)}h]</span>
-                      </div>
-                    </div>
-                  </TableHead>
-                );
-              })}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {timeSlots.map((time, timeIndex) => {
-              // Convert time to 24-hour format and extract minutes (calculate once)
-              const time24Hour = convertTimeSlotTo24Hour(time);
-              const [, minutes] = time24Hour.split(':').map(Number);
-
-              // Check if this time slot should display a label (only at 00 and 30 minutes)
-              const shouldShowTimeLabel = minutes === 0 || minutes === 30;
-
-              // Check if this time slot ends at 15 or 45 minutes (should not have bottom border)
-              const endMinutes = (minutes + 15) % 60;
-              const removeBottomBorder = endMinutes === 15 || endMinutes === 45;
-
-              // Check if this is the first row of a 30-minute block (should merge with next row)
-              const shouldMergeTimeCell = shouldShowTimeLabel;
-              const nextTimeSlot = timeSlots[timeIndex + 1];
-              const hasNextSlot = nextTimeSlot !== undefined;
+      <Card className="flex-1 overflow-auto min-h-0 py-0 gap-0">
+        <div ref={tableRef} className="flex-1 min-w-[720px] flex flex-col">
+          <div className="sticky top-0 z-30 grid bg-background border-b text-sm font-medium" style={GRID_COLUMNS}>
+            <div className="sticky left-0 bg-background border-r flex items-center justify-end pr-2 text-[10px] font-normal text-muted-foreground">
+              {isLoadingTasks && 'Loading...'}
+            </div>
+            {dayNames.map((dayName, index) => {
+              const headerData = getDayHeader(dayName, index, weekDates, isMounted);
 
               return (
-                <TableRow
-                  key={time}
-                  id={time === "7:00 AM" ? "seven-am-row" : time === "8:00 AM" ? "eight-am-row" : undefined}
-                  className={`h-3 ${shouldHighlightRow(time, weekDates, hoveredTaskId, scheduledTasks, dayNames) ? 'bg-muted/30' : ''} ${removeBottomBorder ? '' : 'border-b'}`}
+                <div
+                  key={dayName}
+                  className={`py-1 text-center border-r last:border-r-0 ${headerData.isToday ? 'bg-foreground/[0.025]' : ''}`}
                 >
-                  {shouldMergeTimeCell && hasNextSlot ? (
-                    <TableCell 
-                      rowSpan={2}
-                      className={`font-medium text-xs border-r border-b sticky left-0 bg-background p-0.5 leading-none z-20`}
-                      style={{ verticalAlign: 'middle' }}
-                    >
-                      {time}
-                    </TableCell>
-                  ) : !shouldMergeTimeCell ? null : (
-                    <TableCell className={`font-medium text-[10px] border-r border-b sticky left-0 bg-background p-0 h-3 leading-none z-20`} style={{ verticalAlign: 'middle' }}>
-                      {time}
-                    </TableCell>
-                  )}
-                  {dayNames.map((dayName, index) => {
-                    const isToday = isMounted && weekDates && weekDates[index].toDateString() === new Date().toDateString();
-                    const tasks = weekDates.length > 0 ? getTasksForTimeSlot(index, time, weekDates, scheduledTasks) : [];
-                    const overlappingTaskIds = weekDates.length > 0 ? detectTimeConflicts(index, weekDates, scheduledTasks) : new Set<string>();
-                    
-                    // Get all day tasks for layout calculation
-                    const dayDate = weekDates.length > 0 ? formatDateString(weekDates[index]) : null;
-                    const dayTasks = scheduledTasks.filter(task => {
-                      if (!dayDate) return false;
-                      const taskDate = task.instance_date || task.start_date;
-                      return taskDate === dayDate && task.start_time && task.end_time;
-                    });
-
-                    return (
-                      <TableCell
-                        key={`${dayName}-${time}`}
-                        className={`h-3 border-r border-b w-32 relative cursor-pointer p-0 align-top leading-none overflow-visible ${shouldHighlightRow(time, weekDates, hoveredTaskId, scheduledTasks, dayNames)
-                          ? ''
-                          : 'hover:bg-muted/50'
-                          } ${isToday ? 'bg-blue-50 dark:bg-blue-950/30' : ''}`}
-                        onClick={(e) => {
-                          if (e.target === e.currentTarget) {
-                            handleEmptySlotClick(index, time);
-                          }
-                        }}
-                      >
-                        {tasks.map((task) => {
-                          const isFirstSlot = isFirstSlotForTask(task, time);
-                          const durationSlots = getTaskDurationSlots(task );
-
-                          if (!isFirstSlot) return null;
-
-                          // Get layout based on overlapping group, not just current time slot
-                          const layout = getTaskLayoutForOverlappingGroup(task, dayTasks);
-                          const taskWidth = layout.width;
-                          const taskLeft = layout.left;
-                          const hasOverlappingTasks = overlappingTaskIds.has(task.id);
-                          
-                          const taskColors = getTaskColors(task.section, task.priority, task.color);
-                          const customColorStyle = getCustomColorStyle(task.color);
-
-                          return (
-                            <div
-                              key={task.id}
-                              className={`absolute top-0 text-[10px] rounded cursor-pointer z-10 opacity-80 hover:opacity-90 border ${taskColors}`}
-                              style={{
-                                height: `${Math.max(durationSlots * 12, 11)}px`,
-                                minHeight: '11px',
-                                width: taskWidth,
-                                left: taskLeft,
-                                marginRight: hasOverlappingTasks ? '2px' : '0px',
-                                ...customColorStyle
-                              }}
-                              title={`${task.title}\n${task.start_time} - ${task.end_time}`}
-                              onMouseEnter={() => setHoveredTaskId(task.id)}
-                              onMouseLeave={() => setHoveredTaskId(null)}
-                              onClick={() => handleTaskClick(task)}
-                            >
-                              <div className="px-0 py-0 flex flex-col items-center justify-center h-full overflow-hidden">
-                                <div className={`truncate text-center font-semibold text-gray-900 dark:text-white leading-tight w-full ${
-                                  durationSlots <= 1 ? 'text-[8px]' : 'text-[12px]'
-                                }`}>{task.title}</div>
-                                {!hasOverlappingTasks && tasks.length > 1 && durationSlots > 1 && (
-                                  <div className="text-[10px] opacity-55 text-center leading-tight">
-                                    {task.start_time}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                        {isLoadingTasks && index === 0 && time === timeSlots[0] && (
-                          <div className="text-xs text-muted-foreground">Loading...</div>
-                        )}
-                      </TableCell>
-                    );
-                  })}
-                </TableRow>
+                  <div>{headerData.dayName}</div>
+                  <div className={`text-xs ${headerData.isToday ? 'font-medium' : 'font-normal text-muted-foreground'}`}>
+                    {headerData.dateDisplay} <span className="font-medium text-gray-400">[{(perDayThisWeek[index] || 0).toFixed(1)}h]</span>
+                  </div>
+                </div>
               );
             })}
-          </TableBody>
-        </Table>
+          </div>
+
+          {/* Rows share the free height, but never get smaller than 12px */}
+          <div className="relative flex-1 grid" style={{ ...GRID_COLUMNS, minHeight: timeSlots.length * 12 }}>
+            <div className="sticky left-0 z-20 flex flex-col bg-background border-r">
+              {timeSlots.map((time, index) => (
+                <div key={time} className="flex-1 min-h-0 pr-2 text-right text-[11px] tabular-nums text-muted-foreground whitespace-nowrap">
+                  {/* Centered on its hour line, except the first one, which the header would cover */}
+                  {slotStarts[index] % 60 === 0 && (
+                    <span className={`block ${index > 0 ? '-translate-y-1/2' : ''}`}>{time.replace(':00', '')}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {dayNames.map((dayName, dayIndex) => {
+              const dayDate = weekDates.length > 0 ? formatDateString(weekDates[dayIndex]) : null;
+              const isToday = isMounted && dayDate === formatDateString(now);
+              const dayTasks = scheduledTasks.filter(task =>
+                dayDate && (task.instance_date || task.start_date) === dayDate && task.start_time && task.end_time
+              );
+
+              return (
+                <div key={dayName} className={`relative flex flex-col border-r last:border-r-0 ${isToday ? 'bg-foreground/[0.025]' : ''}`}>
+                  {timeSlots.map((time, index) => (
+                    <div
+                      key={time}
+                      className={`group flex-1 min-h-0 flex items-center justify-center cursor-pointer overflow-hidden hover:bg-foreground/10 ${gridLine(index)}`}
+                      onClick={() => handleEmptySlotClick(dayIndex, time)}
+                    >
+                      <span className="hidden group-hover:block text-[10px] leading-none text-muted-foreground">{time}</span>
+                    </div>
+                  ))}
+
+                  {dayTasks.map(task => {
+                    const [start, end] = getTaskSpanMinutes(task.start_time, task.end_time);
+                    const [boxStart, boxEnd] = getBox(task);
+                    if (getTop(boxStart) === getTop(boxEnd)) return null; // Entirely in hidden times
+
+                    // Hovering shows the exact times: under the title, or beside it when two lines do not fit
+                    const boxes = (boxEnd - boxStart) / SLOT_MINUTES;
+                    const textSize = boxes === 1 ? 'text-[11px] leading-[15px]' : 'text-[12px] leading-tight';
+
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className="group absolute z-10 min-h-[11px] rounded bg-background cursor-pointer"
+                        style={{ ...getPosition(boxStart, boxEnd), ...getTaskLayoutForOverlappingGroup(task, dayTasks) }}
+                        onClick={() => handleTaskClick(task)}
+                      >
+                        <div
+                          className={`h-full flex ${boxes > 2 ? 'flex-col' : 'gap-1.5 px-1'} items-center justify-center overflow-hidden rounded border opacity-80 group-hover:opacity-90 ${getTaskColors(task.section, task.priority, task.color)}`}
+                          style={{ ...getCustomColorStyle(task.color), ...(boxes === 1 && { borderWidth: 0 }) }} // The text needs the full height of one box
+                        >
+                          <span className={`max-w-full truncate font-semibold text-gray-900 dark:text-white ${textSize}`}>
+                            {task.title}
+                          </span>
+                          <span className={`hidden group-hover:block max-w-full truncate text-gray-900 dark:text-white ${textSize}`}>
+                            {formatTime(task.start_time)} – {formatTime(task.end_time)} · {formatDuration(end - start)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  {/* The current 15-minute box, above the tasks so it still shows during one */}
+                  {isToday && nowSlot !== undefined && (
+                    <div className="absolute inset-x-0 z-20 bg-foreground/15 pointer-events-none" style={getPosition(nowSlot, nowSlot + SLOT_MINUTES)} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </Card>
 
       {/* Modals */}

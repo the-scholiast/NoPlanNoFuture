@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { TaskData } from '@/types/todoTypes';
 
 export const useTimetableState = () => {
-  const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [taskToEdit, setTaskToEdit] = useState<TaskData | null>(null);
@@ -12,8 +11,6 @@ export const useTimetableState = () => {
   } | undefined>(undefined);
 
   return {
-    hoveredTaskId,
-    setHoveredTaskId,
     editModalOpen,
     setEditModalOpen,
     addModalOpen,
