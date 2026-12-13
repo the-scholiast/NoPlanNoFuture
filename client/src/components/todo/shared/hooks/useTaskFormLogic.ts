@@ -5,6 +5,7 @@ import { DAYS_OF_WEEK } from '@/lib/utils/constants';
 import { formatDateString, getTodayString } from '@/lib/utils/dateUtils';
 import { TaskFormData } from '../components/TaskFormComponents';
 import { TaskFormDataValue } from '../types';
+import { taskNameKey } from '../utils/taskNameUtils';
 
 /**
  * Core logic for task form management
@@ -203,7 +204,7 @@ export function useTaskFormLogic(initialTask?: Partial<TaskFormData>) {
  * Multi-task hook - Used by AddTaskModal  
  * Manages multiple tasks simultaneously with individual IDs
  * Allows adding/removing tasks and provides per-task helper functions
- * colorByTitle: color last used for each task name (lowercase), auto-selected while typing a name
+ * colorByTitle: color last used for each task name (by taskNameKey), auto-selected while typing a name
  */
 export function useMultiTaskFormLogic(colorByTitle: Map<string, string>) {
   // Get last used color from localStorage
@@ -266,7 +267,7 @@ export function useMultiTaskFormLogic(colorByTitle: Map<string, string>) {
         if (field === 'color') return { ...updated, colorPicked: true };
         // Auto-select the color used before for this name, unless the user already picked one
         if (field === 'title' && !task.colorPicked) {
-          return { ...updated, color: colorByTitle.get(updated.title.trim().toLowerCase()) ?? getLastUsedColor() };
+          return { ...updated, color: colorByTitle.get(taskNameKey(updated.title)) ?? getLastUsedColor() };
         }
         return updated;
       }

@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { AddTaskModalProps, TaskData, CreateTaskData } from '@/types/todoTypes';
 import { transformCreateTaskData } from '@/lib/utils/transformers';
 import { TaskBasicFields, RecurringSection, DateTimeFields, ScheduleField, SecondaryTaskField } from '../shared/components/TaskFormComponents';
-import { useMultiTaskFormLogic, validateMultipleTasks, confirmOvernightTasks, useTodoMutations, getRecurringDescription } from '../shared/';
+import { useMultiTaskFormLogic, validateMultipleTasks, confirmOvernightTasks, useTodoMutations, getRecurringDescription, taskNameKey } from '../shared/';
 import { useQuery } from '@tanstack/react-query';
 import { todoApi } from '@/lib/api/todos';
 import { todoKeys } from '@/lib/queryKeys';
@@ -28,7 +28,7 @@ export default function AddTaskModal({ open, onOpenChange, onAddTasks, preFilled
   const colorByTitle = useMemo(() => {
     const map = new Map<string, string>();
     allTasks.forEach(task => {
-      const name = task.title?.trim().toLowerCase();
+      const name = taskNameKey(task.title ?? '');
       if (name && task.color && !map.has(name)) map.set(name, task.color);
     });
     return map;

@@ -6,6 +6,7 @@ import { getTodayString } from '@/lib/utils/dateUtils';
 import { transformTaskData } from '@/lib/utils/transformers';
 import { todoKeys } from '@/lib/queryKeys';
 import { useDataRefresh } from './useDataRefresh';
+import { getPreferredNames, taskNameKey } from '../utils/taskNameUtils';
 
 export const useTodoMutations = () => {
   const queryClient = useQueryClient();
@@ -176,15 +177,23 @@ export const useTodoMutations = () => {
     };
   };
 
+  // Reuse the spelling this user already has for the same name, e.g. "comp3717" -> "COMP 3717"
+  const withPreferredTitle = <T extends { title?: string }>(data: T, ownId?: string): T => {
+    if (!data.title) return data;
+    const otherTasks = (queryClient.getQueryData<TaskData[]>(todoKeys.all) ?? []).filter(t => t.id !== ownId);
+    const names = getPreferredNames(otherTasks.map(t => t.title ?? ''));
+    return { ...data, title: names.get(taskNameKey(data.title)) ?? data.title.trim() };
+  };
+
   // Basic CRUD mutations with data refresh
   const createTaskMutation = useMutation({
-    mutationFn: (taskData: CreateTaskData) => todoApi.create(taskData),
+    mutationFn: (taskData: CreateTaskData) => todoApi.create(withPreferredTitle(taskData)),
     onSuccess: refreshAllData,
   });
   const updateTaskMutation = useMutation({
     mutationFn: ({ id, updates }: { id: string; updates: Partial<TaskData> }) => {
       const originalTaskId = id.includes('_') ? id.split('_')[0] : id;
-      return todoApi.update(originalTaskId, updates);
+      return todoApi.update(originalTaskId, withPreferredTitle(updates, originalTaskId));
     },
     onSuccess: refreshAllData,
   });
@@ -291,7 +300,7 @@ export const useTodoMutations = () => {
       parentTaskId: string;
       instanceDate: string;
       overrideData: TaskOverrideData;
-    }) => recurringTodoApi.createOrUpdateOverride(parentTaskId, instanceDate, overrideData),
+    }) => recurringTodoApi.createOrUpdateOverride(parentTaskId, instanceDate, withPreferredTitle(overrideData)),
     onSuccess: () => {
       refreshAllData();
     },

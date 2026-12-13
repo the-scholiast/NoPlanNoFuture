@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { timetableApi, type TimetableTask } from '@/lib/api/timetableApi'
 import { formatDateString } from '@/lib/utils/dateUtils'
 import { getTaskSpanMinutes } from '@/components/todo/shared/utils/taskSortingUtils'
+import { getCourseCode, getPreferredNames, taskNameKey } from '@/components/todo/shared/utils/taskNameUtils'
 
 export type Period = 'all' | 'year' | 'month' | 'week'
 export type ViewMode = 'day' | 'week' | 'month'
@@ -134,61 +135,6 @@ export function useStatsData() {
   const isDark = theme === 'dark'
   const palette = isDark ? DARK_COLORS : LIGHT_COLORS
 
-  function normalizeTitle(title: string): string {
-    return title
-      .toLowerCase()
-      .trim()
-      .replace(/[-_]/g, ' ')  // Replace hyphens and underscores with spaces
-      .replace(/\s+/g, ' ')    // Collapse multiple spaces to single space
-      .trim()
-  }
-
-  function getCanonicalName(originalNames: string[]): string {
-    // Find the most common name (by frequency)
-    const counts = new Map<string, number>()
-    for (const name of originalNames) {
-      counts.set(name, (counts.get(name) || 0) + 1)
-    }
-    
-    // Prefer shorter names (base names) when they exist
-    const sortedByLength = [...originalNames].sort((a, b) => a.length - b.length)
-    const shortest = sortedByLength[0]
-    
-    // Return the most frequent name, or if tied, prefer shorter base name or proper capitalization
-    let bestName = originalNames[0]
-    let maxCount = counts.get(bestName) || 0
-    
-    for (const [name, count] of counts.entries()) {
-      if (count > maxCount) {
-        maxCount = count
-        bestName = name
-      } else if (count === maxCount) {
-        // If tied, prefer shorter names (base names)
-        if (name.length < bestName.length) {
-          bestName = name
-        } else if (name.length === bestName.length) {
-          // If same length, prefer names with proper capitalization (first letter uppercase)
-          const currentHasCap = /^[A-Z]/.test(name)
-          const bestHasCap = /^[A-Z]/.test(bestName)
-          if (currentHasCap && !bestHasCap) {
-            bestName = name
-          }
-        }
-      }
-    }
-    
-    // If the shortest name is significantly shorter and appears at least once, prefer it
-    if (shortest.length < bestName.length && shortest.length > 0 && counts.get(shortest)) {
-      // Only use shortest if it's a clear base (at least 3 chars shorter or appears multiple times)
-      const shortestCount = counts.get(shortest) || 0
-      if (shortestCount >= 2 || (bestName.length - shortest.length >= 3)) {
-        bestName = shortest
-      }
-    }
-    
-    return bestName
-  }
-
   function getWeekKey(dateStr: string): string {
     const [y, m, d] = dateStr.split('-').map(Number)
     const date = new Date(y, m - 1, d)
@@ -242,97 +188,28 @@ export function useStatsData() {
   }, [rangeTasks, period, startStr, endStrEffective, viewMode])
 
   const pieData: PieSlice[] = useMemo(() => {
-    // Map: normalizedKey -> { originalNames: Set, value: number, fill: string }
-    const groupMap = new Map<string, { originalNames: Set<string>; value: number; fill: string }>()
-    
-    // First pass: group by normalized title
-    for (const t of rangeTasks) {
+    const counted = rangeTasks.filter(t => {
       // Filter out secondary tasks that shouldn't be counted in stats
-      if (t.is_secondary && !t.count_in_stats) continue
-      const title = t.title || 'Untitled'
+      if (t.is_secondary && !t.count_in_stats) return false
       const d = t.instance_date || t.start_date
-      if (!d || d > endStrEffective) continue
-      const h = parseHours(t.start_time, t.end_time)
-      
-      const normalizedKey = normalizeTitle(title)
-      const existing = groupMap.get(normalizedKey)
-      
-      if (existing) {
-        existing.originalNames.add(title)
-        existing.value += h
-      } else {
-        // Always use palette based on current theme, ignore task custom colors
-        const color = palette[groupMap.size % palette.length]
-        groupMap.set(normalizedKey, {
-          originalNames: new Set([title]),
-          value: h,
-          fill: color
-        })
-      }
+      return !!d && d <= endStrEffective
+    })
+    const titleOf = (t: TimetableTask) => t.title?.trim() || 'Untitled'
+    const names = getPreferredNames(counted.map(titleOf))
+
+    // Tasks of the same course are merged (lab, study, exam...); other names only merge when they are the same name
+    const hoursByName = new Map<string, number>()
+    for (const t of counted) {
+      const title = titleOf(t)
+      const name = getCourseCode(title) ?? names.get(taskNameKey(title)) ?? title
+      hoursByName.set(name, (hoursByName.get(name) || 0) + parseHours(t.start_time, t.end_time))
     }
-    
-    // Second pass: merge groups where one is a substring of another
-    const keysToMerge = new Map<string, string>() // targetKey -> sourceKey
-    const allKeys = Array.from(groupMap.keys())
-    
-    for (let i = 0; i < allKeys.length; i++) {
-      const key1 = allKeys[i]
-      if (keysToMerge.has(key1)) continue // Already marked for merging
-      
-      for (let j = i + 1; j < allKeys.length; j++) {
-        const key2 = allKeys[j]
-        if (keysToMerge.has(key2)) continue // Already marked for merging
-        
-        // Check if one is a substring of the other
-        // Prefer the shorter one as the base
-        if (key1.includes(key2) || key2.includes(key1)) {
-          const baseKey = key1.length <= key2.length ? key1 : key2
-          const otherKey = key1.length <= key2.length ? key2 : key1
-          
-          // Only merge if:
-          // 1. The shorter key is at least 3 characters and is a clear prefix, OR
-          // 2. The shorter key is less than 3 characters but followed by a space in the longer key
-          //    (meaning user did it on purpose, like "co" + " " in "co op")
-          const isLongEnough = baseKey.length >= 3
-          const hasIntentionalSpace = baseKey.length < 3 && otherKey.startsWith(baseKey + ' ')
-          
-          if (otherKey.startsWith(baseKey) && (isLongEnough || hasIntentionalSpace)) {
-            keysToMerge.set(otherKey, baseKey)
-          }
-        }
-      }
-    }
-    
-    // Merge groups
-    for (const [sourceKey, targetKey] of keysToMerge.entries()) {
-      const sourceGroup = groupMap.get(sourceKey)
-      const targetGroup = groupMap.get(targetKey)
-      
-      if (sourceGroup && targetGroup) {
-        // Merge source into target
-        for (const name of sourceGroup.originalNames) {
-          targetGroup.originalNames.add(name)
-        }
-        targetGroup.value += sourceGroup.value
-        groupMap.delete(sourceKey)
-      }
-    }
-    
-    // Convert to PieSlice format with canonical names and recalculate colors based on sorted order
-    const sorted = [...groupMap.entries()]
-      .map(([, data]) => ({
-        name: getCanonicalName([...data.originalNames]),
-        value: data.value,
-        fill: data.fill
-      }))
-      .filter(d => d.value > 0)
-      .sort((a, b) => a.name.localeCompare(b.name))
-    
-    // Reassign colors based on sorted order to ensure consistent palette usage
-    return sorted.map((slice, index) => ({
-      ...slice,
-      fill: palette[index % palette.length]
-    }))
+
+    // Always use palette based on current theme, ignore task custom colors
+    return [...hoursByName.entries()]
+      .filter(([, value]) => value > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, value], index) => ({ name, value, fill: palette[index % palette.length] }))
   }, [rangeTasks, palette, endStrEffective])
 
   const aggregateDaily = useCallback((tasks: TimetableTask[]) => {
