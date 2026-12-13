@@ -31,6 +31,10 @@ export const getTaskSpanMinutes = (start?: string, end?: string): [number, numbe
   return [s, e];
 };
 
+// 90 -> "1h 30m"
+export const formatDuration = (minutes: number): string =>
+  [Math.floor(minutes / 60) && `${Math.floor(minutes / 60)}h`, minutes % 60 && `${minutes % 60}m`].filter(Boolean).join(' ');
+
 export const getDateObject = (dateString?: string): Date => {
   if (!dateString) return new Date(0);
   return new Date(dateString);

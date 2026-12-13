@@ -448,6 +448,7 @@ export default function EditTaskModal({ open, onOpenChange, task, onTaskUpdated 
               isEndDateDisabled={isEndDateDisabled()}
               getMinEndDate={getMinEndDate}
               handleEndDateBlur={(value) => handleEndDateBlur(value, updateField)}
+              savedEndTime={task.end_time || ''}
             />
 
             {/* Schedule Field */}
