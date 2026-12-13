@@ -6,6 +6,7 @@ import { ActivityBreakdown } from '@/components/stat/ActivityBreakdown'
 import { TimeSpentChart } from '@/components/stat/TimeSpentChart'
 import { StatsSummary } from '@/components/stat/StatsSummary'
 import { HourlyHeatmap } from '@/components/stat/HourlyHeatmap'
+import { getFunFacts } from '@/components/stat/funFacts'
 import { useStatsData } from '@/components/stat/useStatsData'
 import { parseToLocalDate } from '@/lib/utils/dateUtils'
 
@@ -23,6 +24,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 export default function Page() {
   const s = useStatsData()
+  const facts = getFunFacts(s.activities, s.selectedAgg.totals, s.startStr, s.endStrEffective)
   const range = s.startStr === s.endStrEffective ? formatDate(s.startStr) : `${formatDate(s.startStr)} – ${formatDate(s.endStrEffective)}`
 
   return (
@@ -70,6 +72,20 @@ export default function Page() {
               <Section title="Hourly work distribution">
                 <HourlyHeatmap tasks={s.rangeTasks} isDark={s.isDark} />
               </Section>
+
+              {facts.length > 0 && (
+                <Section title="Fun facts">
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
+                    {facts.map(fact => (
+                      <div key={fact.label}>
+                        <dt className="text-sm text-muted-foreground">{fact.label}</dt>
+                        <dd className="text-xl font-semibold truncate" title={fact.value}>{fact.value}</dd>
+                        <dd className="text-xs text-muted-foreground">{fact.detail}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </Section>
+              )}
             </>
           )}
         </div>
