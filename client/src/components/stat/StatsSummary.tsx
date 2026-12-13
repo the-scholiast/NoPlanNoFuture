@@ -1,56 +1,64 @@
 'use client'
 
+import { parseToLocalDate } from '@/lib/utils/dateUtils'
+
+interface Totals { totals: [string, number][]; totalHours: number; highest: number }
+
 interface Props {
-  allTotal: number
+  selected: Totals
+  selectedAvgPerDay: number
+  previous: { hours: number; label: string } | null
+  all: Totals
   allAvgPerDay: number
-  allMax: number
-  selTotal: number
-  selAvgPerDay: number
-  selMax: number
-  firstTaskDate?: string
-  scheduledTaskCount?: number
+  daysRecording: number
+  scheduledTaskCount: number
 }
 
-export function StatsSummary({ allTotal, allAvgPerDay, allMax, selTotal, selAvgPerDay, selMax, firstTaskDate, scheduledTaskCount }: Props) {
-  // Calculate days since first task
-  const daysSinceStart = (() => {
-    if (!firstTaskDate) return null
-    try {
-      const startDate = new Date(firstTaskDate)
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-      startDate.setHours(0, 0, 0, 0)
-      const diffTime = today.getTime() - startDate.getTime()
-      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24))
-      return Math.max(0, diffDays)
-    } catch {
-      return null
-    }
-  })()
-
+function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <div className="border rounded p-2">
-        <div className="font-semibold mb-1 text-sm">All data</div>
-        <div className="text-xs">Total work time: {allTotal.toFixed(1)} h</div>
-        <div className="text-xs">Time work each day: {allAvgPerDay.toFixed(1)} h/day</div>
-        <div className="text-xs">Highest working time: {allMax.toFixed(1)} h</div>
-        {daysSinceStart !== null && (
-          <div className="text-xs">Days recording: {daysSinceStart} days</div>
-        )}
-        {scheduledTaskCount !== undefined && (
-          <div className="text-xs">Scheduled tasks: {scheduledTaskCount}</div>
-        )}
-      </div>
-      <div className="border rounded p-2">
-        <div className="font-semibold mb-1 text-sm">Selected range</div>
-        <div className="text-xs">Work time: {selTotal.toFixed(1)} h</div>
-        <div className="text-xs">Time work each day: {selAvgPerDay.toFixed(1)} h/day</div>
-        <div className="text-xs">Highest working time: {selMax.toFixed(1)} h</div>
-      </div>
+    <div className="rounded-lg border bg-card p-4">
+      <div className="text-sm text-muted-foreground">{label}</div>
+      <div className="mt-1 text-3xl font-semibold">{value}</div>
+      <div className="mt-1 text-xs text-muted-foreground min-h-4">{note}</div>
     </div>
   )
 }
 
+export function StatsSummary({ selected, selectedAvgPerDay, previous, all, allAvgPerDay, daysRecording, scheduledTaskCount }: Props) {
+  const highestDate = selected.highest > 0 ? selected.totals.find(([, h]) => h === selected.highest)?.[0] : undefined
+  const diff = previous ? selected.totalHours - previous.hours : 0
+  const allTime = [
+    ['Total work time', `${all.totalHours.toLocaleString('en-US', { maximumFractionDigits: 1 })}h`],
+    ['Work each day', `${allAvgPerDay.toFixed(1)}h`],
+    ['Highest day', `${all.highest.toFixed(1)}h`],
+    ['Days recording', daysRecording.toLocaleString('en-US')],
+    ['Scheduled tasks', scheduledTaskCount.toLocaleString('en-US')],
+  ]
 
-
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Tile
+          label="Work time"
+          value={`${selected.totalHours.toFixed(1)}h`}
+          note={previous ? `${diff >= 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(1)}h vs ${previous.label}` : undefined}
+        />
+        <Tile label="Work each day" value={`${selectedAvgPerDay.toFixed(1)}h`} note="Average, days off included" />
+        <Tile
+          label="Highest day"
+          value={`${selected.highest.toFixed(1)}h`}
+          note={highestDate && parseToLocalDate(highestDate).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' })}
+        />
+      </div>
+      <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-lg border px-4 py-2.5 text-sm">
+        <dt className="font-medium">All time</dt>
+        {allTime.map(([label, value]) => (
+          <div key={label} className="flex items-baseline gap-1.5">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}

@@ -1,141 +1,97 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { TimetableTask } from '@/lib/api/timetableApi'
 import { getTaskSpanMinutes } from '@/components/todo/shared/utils/taskSortingUtils'
+import { parseToLocalDate } from '@/lib/utils/dateUtils'
 
 interface Props {
   tasks: TimetableTask[]
   isDark: boolean
-  startDate?: string
-  endDate?: string
 }
 
-export function HourlyHeatmap({ tasks, isDark, startDate, endDate }: Props) {
-  // Calculate hours worked per hour of day (0-23)
-  const hourlyData = useMemo(() => {
-    const hourMap = new Map<number, number>()
-    
-    // Initialize all 24 hours with 0
-    for (let i = 0; i < 24; i++) {
-      hourMap.set(i, 0)
-    }
-    
-    // Aggregate work hours by hour of day
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const HOURS = Array.from({ length: 24 }, (_, h) => h)
+// One hue, near-zero closest to the background
+const RAMP = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e']
+
+const formatHour = (h: number) => `${h % 12 || 12} ${h % 24 < 12 ? 'AM' : 'PM'}`
+
+export function HourlyHeatmap({ tasks, isDark }: Props) {
+  const [active, setActive] = useState<string | null>(null)
+
+  // Hours worked per weekday (Monday first) and hour of day
+  const grid = useMemo(() => {
+    const result = DAYS.map(() => HOURS.map(() => 0))
     tasks.forEach(task => {
-      // Filter out secondary tasks that shouldn't be counted in stats
-      if (task.is_secondary && !task.count_in_stats) return
-      if (!task.start_time || !task.end_time) return
-      
-      // Filter by date range if provided
-      if (startDate && endDate) {
-        const dateKey = task.instance_date || task.start_date
-        if (!dateKey) return
-        if (dateKey < startDate || dateKey > endDate) return
-      }
-      
-      const [startMinutes, endMinutes] = getTaskSpanMinutes(task.start_time, task.end_time)
-      
-      // Distribute work time across hours (48 so the after-midnight part of overnight tasks wraps to 0-23)
-      for (let h = 0; h < 48; h++) {
-        const hour = h % 24
-        const hourStartMinutes = h * 60
-        const hourEndMinutes = (h + 1) * 60
-        
-        // Calculate overlap between task and this hour
-        const overlapStart = Math.max(startMinutes, hourStartMinutes)
-        const overlapEnd = Math.min(endMinutes, hourEndMinutes)
-        const overlapMinutes = Math.max(0, overlapEnd - overlapStart)
-        
-        if (overlapMinutes > 0) {
-          const overlapHours = overlapMinutes / 60
-          hourMap.set(hour, (hourMap.get(hour) || 0) + overlapHours)
-        }
+      const date = task.instance_date || task.start_date
+      if (!date || !task.start_time || !task.end_time) return
+      const weekday = (parseToLocalDate(date).getDay() + 6) % 7
+      const [start, end] = getTaskSpanMinutes(task.start_time, task.end_time)
+
+      // Past hour 24 the time belongs to the next day
+      for (let h = Math.floor(start / 60); h * 60 < end; h++) {
+        const minutes = Math.min(end, (h + 1) * 60) - Math.max(start, h * 60)
+        result[(weekday + Math.floor(h / 24)) % 7][h % 24] += minutes / 60
       }
     })
-    
-    return Array.from(hourMap.entries())
-      .map(([hour, hours]) => ({ hour, hours }))
-      .sort((a, b) => a.hour - b.hour)
-  }, [tasks, startDate, endDate])
-  
-  // Find max hours for normalization
-  const maxHours = useMemo(() => {
-    return Math.max(...hourlyData.map(d => d.hours), 0.1) // At least 0.1 to avoid division by zero
-  }, [hourlyData])
-  
-  // Color gradient function with more levels
-  const getColor = (hours: number, maxHours: number): string => {
-    if (hours === 0) return isDark ? '#1f2937' : '#f3f4f6'
-    const intensity = Math.min(hours / maxHours, 1)
-    
-    // Use a smoother gradient with more color levels
-    // Apply easing function for better visual distribution
-    const easedIntensity = intensity * intensity * (3 - 2 * intensity) // Smoothstep function
-    
-    if (isDark) {
-      // Dark mode: lighter colors for more hours
-      // More levels: from dark gray to bright blue
-      const r = Math.round(31 + (96 - 31) * easedIntensity) // 31 to 96
-      const g = Math.round(41 + (165 - 41) * easedIntensity) // 41 to 165
-      const b = Math.round(55 + (250 - 55) * easedIntensity) // 55 to 250
-      return `rgb(${r}, ${g}, ${b})`
-    } else {
-      // Light mode: darker colors for more hours
-      // More levels: from light blue to dark blue
-      const r = Math.round(219 + (37 - 219) * easedIntensity) // 219 to 37
-      const g = Math.round(234 + (99 - 234) * easedIntensity) // 234 to 99
-      const b = Math.round(254 + (235 - 254) * easedIntensity) // 254 to 235
-      return `rgb(${r}, ${g}, ${b})`
-    }
-  }
-  
-  return (
-    <div className="w-full">
-      <div className="grid gap-0.5 mb-6" style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}>
-        {hourlyData.map(({ hour, hours }) => {
-          const color = getColor(hours, maxHours)
-          
+    return result
+  }, [tasks])
+
+  const byHour = HOURS.map(h => grid.reduce((sum, row) => sum + row[h], 0))
+  const byDay = grid.map(row => row.reduce((sum, hours) => sum + hours, 0))
+  const ramp = isDark ? [...RAMP].reverse() : RAMP
+  const getColor = (hours: number, max: number) =>
+    hours > 0 ? ramp[Math.min(Math.floor((hours / max) * ramp.length), ramp.length - 1)] : 'var(--muted)'
+
+  const peakHour = byHour.indexOf(Math.max(...byHour))
+  const summary = byHour.some(h => h > 0)
+    ? `Most time on ${DAYS[byDay.indexOf(Math.max(...byDay))]}s, and between ${formatHour(peakHour)} and ${formatHour(peakHour + 1)}.`
+    : 'No scheduled tasks in this range.'
+
+  const renderRow = (name: string, row: number[]) => {
+    const max = name === 'All days' ? Math.max(...byHour) : Math.max(...grid.flat())
+    return (
+      <div key={name} className={`grid items-center gap-0.5 ${name === 'All days' ? 'mb-2' : ''}`} style={{ gridTemplateColumns: '4.5rem repeat(24, minmax(0, 1fr))' }}>
+        <span className="text-xs text-muted-foreground">{name === 'All days' ? name : name.slice(0, 3)}</span>
+        {row.map((hours, h) => {
+          const text = `${name}, ${formatHour(h)} – ${formatHour(h + 1)}: ${hours.toFixed(1)}h`
           return (
             <div
-              key={hour}
-              className="relative group"
-            >
-              <div
-                className={`w-full h-6 rounded transition-all hover:scale-110 cursor-pointer flex items-center justify-center ${
-                  isDark ? 'border border-gray-700' : 'border border-gray-300'
-                }`}
-                style={{ backgroundColor: color }}
-                title={`${hour === 0 ? '12:00 AM' : hour < 12 ? `${hour}:00 AM` : hour === 12 ? '12:00 PM' : `${hour - 12}:00 PM`} - ${hour + 1 === 24 ? '12:00 AM' : hour + 1 < 12 ? `${hour + 1}:00 AM` : hour + 1 === 12 ? '12:00 PM' : `${hour + 1 - 12}:00 PM`} | ${hours.toFixed(2)} hours`}
-              >
-                <div className="text-[10px] font-medium opacity-0 group-hover:opacity-100 transition-opacity text-center">
-                  {hours > 0 && `${hours.toFixed(1)}h`}
-                </div>
-              </div>
-              <div className="absolute -bottom-4 left-1/2 transform -translate-x-1/2 text-[9px] text-muted-foreground whitespace-nowrap">
-                {hour === 0 ? '12 AM' : hour < 12 ? `${hour} AM` : hour === 12 ? '12 PM' : `${hour - 12} PM`}
-              </div>
-            </div>
+              key={h}
+              role="img"
+              aria-label={text}
+              className="h-6 rounded-sm hover:ring-2 ring-foreground/60"
+              style={{ backgroundColor: getColor(hours, max) }}
+              onMouseEnter={() => setActive(text)}
+              onMouseLeave={() => setActive(null)}
+              onClick={() => setActive(text)}
+            />
           )
         })}
       </div>
-      <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
+    )
+  }
+
+  return (
+    <div>
+      <p className="mb-3 text-sm text-muted-foreground" aria-live="polite">{active ?? summary}</p>
+      <div className="overflow-x-auto">
+        <div className="min-w-[640px] space-y-0.5">
+          {renderRow('All days', byHour)}
+          {grid.map((row, i) => renderRow(DAYS[i], row))}
+          <div className="grid gap-0.5 pt-1 text-[11px] text-muted-foreground" style={{ gridTemplateColumns: '4.5rem repeat(24, minmax(0, 1fr))' }}>
+            <span />
+            {HOURS.map(h => <span key={h} className="whitespace-nowrap">{h % 3 === 0 && formatHour(h)}</span>)}
+          </div>
+        </div>
+      </div>
+      <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
         <span>Less</span>
         <div className="flex gap-0.5">
-          {[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map((intensity) => {
-            const color = getColor(intensity * maxHours, maxHours)
-            return (
-              <div
-                key={intensity}
-                className={`w-3 h-3 rounded ${
-                  isDark ? 'border border-gray-700' : 'border border-gray-300'
-                }`}
-                style={{ backgroundColor: color }}
-              />
-            )
-          })}
+          {ramp.map(color => <div key={color} className="w-3 h-3 rounded-sm" style={{ backgroundColor: color }} />)}
         </div>
-        <span>More</span>
+        <span>More (All days has its own scale)</span>
       </div>
     </div>
   )

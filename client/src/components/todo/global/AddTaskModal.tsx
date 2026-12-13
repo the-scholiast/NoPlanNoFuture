@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { AddTaskModalProps, TaskData, CreateTaskData } from '@/types/todoTypes';
 import { transformCreateTaskData } from '@/lib/utils/transformers';
 import { TaskBasicFields, RecurringSection, DateTimeFields, ScheduleField, SecondaryTaskField } from '../shared/components/TaskFormComponents';
-import { useMultiTaskFormLogic, validateMultipleTasks, confirmOvernightTasks, useTodoMutations, getRecurringDescription } from '../shared/';
+import { useMultiTaskFormLogic, validateMultipleTasks, confirmOvernightTasks, useTodoMutations, getRecurringDescription, taskNameKey } from '../shared/';
 import { useQuery } from '@tanstack/react-query';
 import { todoApi } from '@/lib/api/todos';
 import { todoKeys } from '@/lib/queryKeys';
@@ -16,6 +16,24 @@ import { todoKeys } from '@/lib/queryKeys';
 export default function AddTaskModal({ open, onOpenChange, onAddTasks, preFilledData }: AddTaskModalProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Fetch all existing tasks to get task names for suggestions
+  const { data: allTasks = [] } = useQuery({
+    queryKey: todoKeys.all,
+    queryFn: todoApi.getAll,
+    enabled: open, // Only fetch when modal is open
+  });
+
+  // Most recent color per task name (allTasks is sorted newest first, so the first color seen wins)
+  const colorByTitle = useMemo(() => {
+    const map = new Map<string, string>();
+    allTasks.forEach(task => {
+      const name = taskNameKey(task.title ?? '');
+      if (name && task.color && !map.has(name)) map.set(name, task.color);
+    });
+    return map;
+  }, [allTasks]);
+
   const {
     tasks,
     addNewTask,
@@ -25,15 +43,8 @@ export default function AddTaskModal({ open, onOpenChange, onAddTasks, preFilled
     getTaskHelpers,
     resetTasks,
     initializeWithData
-  } = useMultiTaskFormLogic();
+  } = useMultiTaskFormLogic(colorByTitle);
   const { createTaskMutation } = useTodoMutations();
-
-  // Fetch all existing tasks to get task names for suggestions
-  const { data: allTasks = [] } = useQuery({
-    queryKey: todoKeys.all,
-    queryFn: todoApi.getAll,
-    enabled: open, // Only fetch when modal is open
-  });
 
   // Extract unique task names with their closest dates
   const existingTaskNamesWithDates = useMemo(() => {

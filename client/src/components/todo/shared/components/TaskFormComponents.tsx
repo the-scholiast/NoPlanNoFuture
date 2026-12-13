@@ -4,8 +4,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { DAYS_OF_WEEK, DAY_ABBREVIATIONS } from '@/lib/utils/constants';
 import { TaskFormDataValue } from '../types';
+import { formatDuration, getTaskSpanMinutes, getTimeInMinutes } from '../utils/taskSortingUtils';
 import { ColorPicker } from './ColorPicker';
 import { useState, useMemo, useRef, useEffect } from 'react';
+import { RotateCcw } from 'lucide-react';
 
 export interface TaskFormData {
   title: string;
@@ -275,6 +277,20 @@ export function RecurringSection({
 }
 
 // Date and time fields component
+const END_TIME_STEPS = [
+  { label: '+15m', minutes: 15 },
+  { label: '+30m', minutes: 30 },
+  { label: '+1h', minutes: 60 },
+];
+
+// Typing and the quick buttons cover it, so the browser's clock icon is hidden
+const TIME_INPUT_CLASS = 'w-full [&::-webkit-calendar-picker-indicator]:hidden';
+
+const addMinutes = (time: string, minutes: number): string => {
+  const total = (getTimeInMinutes(time) + minutes) % 1440; // Wraps at midnight
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+};
+
 interface DateTimeFieldsProps {
   task: TaskFormData;
   updateField: (field: keyof TaskFormData, value: TaskFormDataValue) => void;
@@ -282,6 +298,7 @@ interface DateTimeFieldsProps {
   isEndDateDisabled?: boolean;
   getMinEndDate?: () => string;
   handleEndDateBlur?: (value: string) => void;
+  savedEndTime?: string; // Reset goes back to this when editing, or to 15 minutes after the start for a new task
 }
 
 export function DateTimeFields({
@@ -290,8 +307,24 @@ export function DateTimeFields({
   isSubmitting,
   isEndDateDisabled = false,
   getMinEndDate,
-  handleEndDateBlur
+  handleEndDateBlur,
+  savedEndTime
 }: DateTimeFieldsProps) {
+  const endTimeTouched = useRef(false);
+  const [start, end] = getTaskSpanMinutes(task.start_time, task.end_time);
+
+  // The first press counts from the start time, unless the user already set an end time here; then it adds up
+  const addToEndTime = (minutes: number) => {
+    const from = endTimeTouched.current ? task.end_time || task.start_time : task.start_time || task.end_time;
+    endTimeTouched.current = true;
+    updateField('end_time', addMinutes(from, minutes));
+  };
+
+  const resetEndTime = () => {
+    endTimeTouched.current = false;
+    updateField('end_time', savedEndTime ?? addMinutes(task.start_time, 15));
+  };
+
   return (
     <>
       {/* Date Range Row */}
@@ -329,21 +362,56 @@ export function DateTimeFields({
             type="time"
             value={task.start_time}
             onChange={(e) => updateField('start_time', e.target.value)}
-            className="w-full"
+            className={TIME_INPUT_CLASS}
             disabled={isSubmitting}
           />
         </div>
 
         <div>
-          <label className="text-sm font-medium mb-2 block">End Time</label>
-          <Input
-            type="time"
-            value={task.end_time}
-            onChange={(e) => updateField('end_time', e.target.value)}
-            className="w-full"
-            disabled={isSubmitting}
-            min={task.start_date === task.end_date ? task.start_time : undefined}
-          />
+          <label className="text-sm font-medium mb-2 flex justify-between">
+            End Time
+            {task.start_time && task.end_time && (
+              <span className="font-normal text-muted-foreground">Total {formatDuration(end - start) || '0m'}</span>
+            )}
+          </label>
+          <div className="relative">
+            <Input
+              type="time"
+              value={task.end_time}
+              onChange={(e) => {
+                endTimeTouched.current = true;
+                updateField('end_time', e.target.value);
+              }}
+              className={TIME_INPUT_CLASS}
+              disabled={isSubmitting}
+              min={task.start_date === task.end_date ? task.start_time : undefined}
+            />
+            {/* At the right end inside the box; below it on phones, where there is no room */}
+            <div className="mt-1 flex gap-1 sm:absolute sm:inset-y-0 sm:right-2 sm:mt-0 sm:items-center">
+              {END_TIME_STEPS.map(({ label, minutes }) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => addToEndTime(minutes)}
+                  disabled={isSubmitting || !(task.end_time || task.start_time)}
+                  aria-label={`Add ${minutes} minutes to end time`}
+                  className="rounded border border-foreground/15 px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50 disabled:pointer-events-none"
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={resetEndTime}
+                disabled={isSubmitting || (savedEndTime === undefined && !task.start_time)}
+                title="Reset end time"
+                aria-label="Reset end time"
+                className="rounded p-1 text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50 disabled:pointer-events-none"
+              >
+                <RotateCcw className="size-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </>
