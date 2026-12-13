@@ -4,22 +4,31 @@ import { shouldTaskAppearOnDate, applyOverridesToInstances } from './recurringTa
 
 // Get all scheduled tasks (is_schedule = true) for a date range
 export const getScheduledTasksForDateRange = async (userId, startDate, endDate) => {
-  // Get regular scheduled tasks (non-recurring)
-  const { data: regularTasks, error: regularError } = await supabase
-    .from('todos')
-    .select('*')
-    .eq('user_id', userId)
-    .eq('is_schedule', true)
-    .eq('is_recurring', false)
-    .is('deleted_at', null)
-    .not('start_time', 'is', null)
-    .not('end_time', 'is', null)
-    .gte('start_date', startDate)
-    .lte('start_date', endDate)
-    .order('start_date', { ascending: true })
-    .order('start_time', { ascending: true });
+  // Get regular scheduled tasks (non-recurring), in pages because Supabase returns at most 1000 rows per request
+  const PAGE_SIZE = 1000;
+  const regularTasks = [];
+  let page;
+  do {
+    const { data, error: regularError } = await supabase
+      .from('todos')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('is_schedule', true)
+      .eq('is_recurring', false)
+      .is('deleted_at', null)
+      .not('start_time', 'is', null)
+      .not('end_time', 'is', null)
+      .gte('start_date', startDate)
+      .lte('start_date', endDate)
+      .order('start_date', { ascending: true })
+      .order('start_time', { ascending: true })
+      .order('id', { ascending: true }) // Unique order so pages never overlap or skip rows
+      .range(regularTasks.length, regularTasks.length + PAGE_SIZE - 1);
 
-  if (regularError) throw regularError;
+    if (regularError) throw regularError;
+    page = data || [];
+    regularTasks.push(...page);
+  } while (page.length === PAGE_SIZE);
 
   // Get recurring scheduled tasks
   const { data: recurringTasks, error: recurringError } = await supabase
@@ -62,7 +71,7 @@ export const getScheduledTasksForDateRange = async (userId, startDate, endDate) 
   const instancesWithOverrides = await applyOverridesToInstances(userId, recurringInstances);
 
   // Combine and sort all tasks
-  const allTasks = [...(regularTasks || []), ...instancesWithOverrides];
+  const allTasks = [...regularTasks, ...instancesWithOverrides];
 
   // Sort by date and time
   allTasks.sort((a, b) => {
